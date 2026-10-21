@@ -10,10 +10,9 @@ from typing import Final
 
 CONTAINER_HOME: Final = "/home/overlord"
 OPTIONAL_TERMINAL_ENV_VARS: Final = ("COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "LANG", "LC_ALL")
-# Both OpenCode providers resolve credentials from OPENCODE_API_KEY. Forward the
-# key explicitly because the container only mounts persisted agent state, not the
-# host's ~/.prime/agent/auth.json.
-OPENCODE_ENV_VARS: Final = ("OPENCODE_API_KEY",)
+# Host API keys (OPENCODE_API_KEY included) are never forwarded: the container
+# would keep them in its creation config. Log in inside the container instead;
+# the mounted agent directory persists those credentials.
 # Console Go requires x-opencode-session on every request (HTTP 400 when missing).
 # prime-agent resolves the models.json header from this variable; forwarding a
 # host-set value keeps container traffic on the user's own session ID, otherwise
@@ -31,7 +30,7 @@ def build_environment_plan(host_env: Mapping[str, str], *, home: Path, workspace
     exec_values = base_exec_env(host_env, workspace_name)
     for name in OPTIONAL_TERMINAL_ENV_VARS:
         append_present(exec_values, host_env, name)
-    append_opencode_env(exec_values, host_env)
+    append_present(exec_values, host_env, OPENCODE_SESSION_ENV_VAR)
     return EnvironmentPlan(
         exec_env_values=tuple(exec_values),
         exec_env_flags=env_flags(exec_values),
@@ -55,12 +54,6 @@ def base_exec_env(host_env: Mapping[str, str], workspace_name: str) -> list[str]
 def append_present(target: list[str], source: Mapping[str, str], name: str) -> None:
     if name in source and source[name] != "":
         target.append(f"{name}={source[name]}")
-
-def append_opencode_env(target: list[str], source: Mapping[str, str]) -> None:
-    """Forward the shared OpenCode API key used by opencode and opencode-go."""
-    for name in OPENCODE_ENV_VARS:
-        append_present(target, source, name)
-    append_present(target, source, OPENCODE_SESSION_ENV_VAR)
 
 
 def env_flags(values: list[str] | tuple[str, ...]) -> tuple[str, ...]:

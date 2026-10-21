@@ -26,8 +26,10 @@ class PrimeModelSyncTests(unittest.TestCase):
             "providers": {
                 "my-private-provider": {
                     "apiKey": "private-test-credential",
-                    "models": [{"id": "my-model", "contextWindow": 12345}],
-                    "modelOverrides": {"*": {"reasoning": False}},
+                    "headers": {"Authorization": "Bearer private-test-credential"},
+                    "models": [{"id": "my-model", "contextWindow": 12345,
+                                "headers": {"api-key": "private-test-credential"}}],
+                    "modelOverrides": {"*": {"reasoning": False, "apiKey": "private-test-credential"}},
                 },
                 "opencode": {"models": [{"id": "custom-route"}]},
             },
@@ -42,10 +44,20 @@ class PrimeModelSyncTests(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), self.content if content is None else content)
         self.assertEqual(stat.S_IMODE(self.source.stat().st_mode), mode)
 
-    def test_seeds_exact_host_bytes_without_removing_custom_providers(self):
+    def test_seeds_custom_providers_without_credentials(self):
         result = self.sync()
         self.assertTrue(result.copied)
-        self.assertEqual(self.target.read_bytes(), self.content)
+        self.assertEqual(json.loads(self.target.read_bytes()), {
+            "defaults": {"contextWindow": 12345},
+            "providers": {
+                "my-private-provider": {
+                    "models": [{"id": "my-model", "contextWindow": 12345}],
+                    "modelOverrides": {"*": {"reasoning": False}},
+                },
+                "opencode": {"models": [{"id": "custom-route"}]},
+            },
+        })
+        self.assertNotIn(b"private-test-credential", self.target.read_bytes())
         self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o600)
         self.assert_source_unchanged()
         self.assertNotIn("private-test-credential", result.reason)

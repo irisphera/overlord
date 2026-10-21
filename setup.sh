@@ -51,7 +51,7 @@ load_tool_versions() {
   # Embedded defaults keep curl | bash standalone. A local manifest overrides
   # defaults; explicit environment versions override the manifest.
   local -A versions=( [ZELLIJ_VERSION]=0.43.1 [NODE_VERSION]=24.20.0 [NVIM_VERSION]=0.12.5
-    [PRIME_AGENT_VERSION]=0.9.5 [CODEGRAPH_VERSION]=1.6.0 [CLAUDE_CODE_VERSION]=next
+    [PRIME_AGENT_VERSION]=0.10.0 [CODEGRAPH_VERSION]=1.6.0 [CLAUDE_CODE_VERSION]=next
     [TYPESCRIPT_LANGUAGE_SERVER_VERSION]=6.0.0 [TYPESCRIPT_VERSION]=6.0.3
     [PYRIGHT_VERSION]=1.1.413 [INTELEPHENSE_VERSION]=1.18.5
     [VSCODE_LANGSERVERS_VERSION]=4.10.0 [BASH_LANGUAGE_SERVER_VERSION]=5.6.0
@@ -930,30 +930,38 @@ install_lazyvim() {
 # --- make zsh default shell (non-interactive) ---
 
 # --- Prime Agent installation ---
+# Release archives come from the channel that upstream install.sh reads
+# (its DOWNLOAD_BASE_URL_DEFAULT). That installer manages a per-user ~/.local
+# install: it always builds a Python kernel venv in $HOME, and its launcher
+# finds the payload relative to $0, which a /usr/local/bin link breaks. The
+# binary itself resolves its assets through the link, defaults to
+# ~/.prime/agent, and builds the kernel venv there on first use.
 install_prime_agent() (
   set -euo pipefail
-  local destination="/opt/overlord/prime-agent-$PRIME_AGENT_VERSION" stage
-  if [ ! -x "$destination/bin/prime-agent" ]; then
+  local destination="/opt/overlord/prime-agent-$PRIME_AGENT_VERSION" stage arch archive
+  local release="https://pub-728493de92a943e2a9b2d17b4719f318.r2.dev/releases/v$PRIME_AGENT_VERSION"
+  if [ ! -x "$destination/prime-agent" ]; then
     [ ! -e "$destination" ] && [ ! -L "$destination" ] || { die "incomplete installation exists: $destination"; exit 1; }
+    case "$(uname -m)" in
+      x86_64|amd64) arch=x64 ;;
+      aarch64|arm64) arch=arm64 ;;
+      *) die 'unsupported CPU architecture'; exit 1 ;;
+    esac
     stage="$(mktemp -d /opt/overlord/.prime.XXXXXXXX)"
     trap 'rm -rf "$stage"' EXIT
-    download https://app.primeintellect.ai/prime-agent/install.sh "$stage/install.sh"
-    mkdir "$stage/home"
-    # Native releases ignore npm's prefix and require an empty managed root.
-    # Both formats must keep their assets and relative bin links when moved.
-    # Overlord publishes the command; the upstream public link is absolute.
+    archive="prime-agent-$PRIME_AGENT_VERSION-linux-$arch.tar.gz"
+    download "$release/$archive" "$stage/$archive"
+    download "$release/SHA256SUMS" "$stage/SHA256SUMS"
+    (cd "$stage"; grep "  $archive\$" SHA256SUMS | sha256sum --check --status)
+    mkdir "$stage/runtime"
     # Ignore archive owner IDs, which may be unmapped in rootless builds.
-    # setsid also prevents older/Node installers from prompting via /dev/tty.
-    HOME="$stage/home" TAR_OPTIONS=--no-same-owner npm_config_prefix="$stage/runtime" \
-      PRIME_AGENT_INSTALL_DIR="$stage/runtime" PRIME_AGENT_INSTALL_LINK=0 \
-      PRIME_AGENT_INSTALLER_PLAIN=1 PRIME_AGENT_INSTALLER_NONINTERACTIVE=1 \
-      PRIME_AGENT_BOOTSTRAP_KERNEL_ON_INSTALL=0 setsid --wait sh "$stage/install.sh" "$PRIME_AGENT_VERSION" </dev/null
-    verify_version "$stage/runtime/bin/prime-agent" "$PRIME_AGENT_VERSION"
+    tar --no-same-owner -xzf "$stage/$archive" -C "$stage/runtime"
+    verify_version "$stage/runtime/prime-agent" "$PRIME_AGENT_VERSION"
     chmod -R a+rX "$stage/runtime"
     mv "$stage/runtime" "$destination"
   fi
-  verify_version "$destination/bin/prime-agent" "$PRIME_AGENT_VERSION"
-  publish_binary "$destination/bin/prime-agent" prime-agent
+  verify_version "$destination/prime-agent" "$PRIME_AGENT_VERSION"
+  publish_binary "$destination/prime-agent" prime-agent
 )
 
 

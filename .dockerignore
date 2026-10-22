@@ -20,9 +20,4 @@
 **/.ssh
 **/.aws
 **/.codex
-.prime/agent/*
-!.prime/agent/skills/
-**/.prime/agent/sessions
-**/.prime/agent/auth.json
-**/.prime/agent/*.db
-**/.prime/agent/*.sqlite*
+**/.prime

@@ -74,7 +74,7 @@ class SetupShTests(unittest.TestCase):
                 result = self.run_shell('VERSION_FILE=""; load_tool_versions; printf "%s" "$CLAUDE_CODE_VERSION"',
                                         env=dict(env, **{name: value}))
                 self.assertEqual((result.returncode, result.stdout), (0, value), result.stderr)
-        for name, value in (("PRIME_AGENT_VERSION", "next"), ("CLAUDE_CODE_VERSION", "Next"),
+        for name, value in (("CODEGRAPH_VERSION", "next"), ("CLAUDE_CODE_VERSION", "Next"),
                             ("CLAUDE_CODE_VERSION", "next;id")):
             with self.subTest(name=name, value=value):
                 result = self.run_shell('VERSION_FILE=""; load_tool_versions', env=dict(env, **{name: value}))

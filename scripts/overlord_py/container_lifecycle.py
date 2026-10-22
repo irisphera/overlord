@@ -4,7 +4,6 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 import json
-from pathlib import Path
 import time
 from typing import Final
 
@@ -13,7 +12,6 @@ from overlord_py.docker_bind_sources import bind_source_paths
 from overlord_py.engine import CommandResult, ContainerEngine
 from overlord_py.paths import WorkspacePaths
 from overlord_py.persisted_state_mounts import PersistedStateMounts, verify_persisted_state_mounts
-from overlord_py.prime_model_sync import sync_host_prime_models
 from overlord_py.progress import StageReporter, noop_stage
 from overlord_py.runtime_config import inject_initial_runtime_config
 from overlord_py.state import ensure_state_dir, validate_state_dirs
@@ -174,8 +172,7 @@ def wait_for_entrypoint(engine, paths, *, env):
         time.sleep(0.2)
 
 
-def ensure_running(engine: ContainerEngine, paths: WorkspacePaths, exec_env_flags: Sequence[str], *, env: Mapping[str, str], home: Path | None = None, stage: StageReporter = noop_stage) -> EnsureRunningResult:
-    home = Path(env.get("HOME", str(Path.home()))) if home is None else home
+def ensure_running(engine: ContainerEngine, paths: WorkspacePaths, exec_env_flags: Sequence[str], *, env: Mapping[str, str], stage: StageReporter = noop_stage) -> EnsureRunningResult:
     container = verified_container(engine, paths, env=env)
     validate_state_dirs(paths.state)
     engine_socket_path(engine_name=engine.name, env=env)
@@ -185,7 +182,6 @@ def ensure_running(engine: ContainerEngine, paths: WorkspacePaths, exec_env_flag
         _remove_verified(engine, paths, container, env=env, stage=stage)
         container = None
     ensure_state_dir(paths.state)
-    sync_host_prime_models(home=home, prime_agent_data=paths.state.prime_agent_data)
     messages = []
     if container is None:
         run_args = build_container_run_args(paths, exec_env_flags, engine_name=engine.name, env=env)

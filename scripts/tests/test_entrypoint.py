@@ -11,7 +11,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ENTRYPOINT = ROOT / "config" / "entrypoint.sh"
-INSTALLER = ROOT / "setup.sh"
 
 # Only account-management and privilege-changing commands are replaced. Files,
 # sockets, Git, shell error propagation, and the entrypoint's Python run for real.
@@ -58,17 +57,6 @@ class EntrypointTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.home = self.root / "home"
         self.home.mkdir()
-        self.defaults = self.root / "prime-agent-defaults"
-        self.defaults.mkdir()
-        (self.defaults / "settings.json").write_text('{"bundledSkills":{"websearch":true}}\n')
-        (self.defaults / "models.json").write_text('{"providers":{}}\n')
-        (self.defaults / "skills" / "sample").mkdir(parents=True)
-        (self.defaults / "skills" / "sample" / "SKILL.md").write_text("authored skill\n")
-        (self.defaults / "auth.json").write_text("must never seed")
-        (self.defaults / "sessions").mkdir()
-        (self.defaults / "sessions" / "session.json").write_text("must never seed")
-        (self.defaults / "runtime.db").write_text("must never seed")
-        self.agent = self.home / ".prime" / "agent"
         self.ready = self.root / "ready"
         self.git_config = self.root / "gitconfig"
         self.system_config = self.root / "system.gitconfig"
@@ -82,7 +70,6 @@ class EntrypointTests(unittest.TestCase):
             path = commands / name
             path.write_text(COMMAND_DRIVER)
             path.chmod(0o755)
-        self.installer = INSTALLER
         self.env = {
             key: value for key, value in os.environ.items()
             if not key.startswith(("GIT_CONFIG", "HOST_UID", "HOST_GID", "AZURE_OPENAI_"))
@@ -97,7 +84,7 @@ class EntrypointTests(unittest.TestCase):
 
     def start(self, **environment):
         args = [str(path) for path in (
-            self.home, self.defaults, self.socket_path, self.ready, self.git_config, self.installer
+            self.home, self.socket_path, self.ready, self.git_config
         )]
         # The child observes the configured account and its login environment.
         command = ["bash", "-c", 'printf "%s:%s:%s:%s\\n" "$(id -u overlord)" "$(id -g overlord)" "$USER" "$HOME"']
@@ -144,7 +131,7 @@ class EntrypointTests(unittest.TestCase):
                 result = self.start(HOST_UID="12345", HOST_GID="12346", **{failure: "1"})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(self.ready.exists())
-                self.assertFalse(self.agent.exists())
+                self.assertFalse(self.git_config.exists())
 
     def test_invalid_or_incomplete_identity_fails_before_state_writes(self):
         for mapping in (
@@ -159,7 +146,7 @@ class EntrypointTests(unittest.TestCase):
                 result = self.start(**mapping)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(self.ready.exists())
-                self.assertFalse(self.agent.exists())
+                self.assertFalse(self.git_config.exists())
 
     def test_image_remap_never_touches_mount_inode_or_children(self):
         mounted = self.home / "mounted state"
@@ -210,103 +197,6 @@ class EntrypointTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(self.snapshot(self.socket_path), before)
-
-    def test_existing_state_and_modes_survive_repeated_starts(self):
-        self.agent.mkdir(parents=True)
-        self.agent.chmod(0o750)
-        session = self.agent / "sessions" / "keep.json"
-        session.parent.mkdir()
-        session.write_text("private session")
-        auth = self.agent / "auth.json"
-        auth.write_text("private auth")
-        config = self.agent / "settings.json"
-        config.write_text('{"bundledSkills":{"websearch":false}}\n')
-        config.chmod(0o640)
-        originals = {path: (path.read_bytes(), self.snapshot(path)) for path in (session, auth, config)}
-        prime_models = self.agent / "models.json"
-        prime_models.write_text('{"providers":{"personal":{}}}\n')
-        directory_mode = stat.S_IMODE(self.agent.stat().st_mode)
-        reconciled = None
-        for _ in range(2):
-            result = self.start()
-            self.assertEqual(result.returncode, 0, result.stderr)
-            for path, expected in originals.items():
-                self.assertEqual((path.read_bytes(), self.snapshot(path)), expected)
-            self.assertEqual(stat.S_IMODE(self.agent.stat().st_mode), directory_mode)
-            # The managed model policy is re-applied, then left alone once current.
-            self.assertIn("personal", json.loads(prime_models.read_text())["providers"])
-            current = prime_models.read_bytes(), self.snapshot(prime_models)
-            if reconciled is not None:
-                self.assertEqual(current, reconciled)
-            reconciled = current
-        self.assertEqual((self.agent / "skills" / "sample" / "SKILL.md").read_text(), "authored skill\n")
-        self.assertFalse((session.parent / "session.json").exists())
-
-    def test_empty_state_does_not_copy_auth_or_sessions(self):
-        result = self.start()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse((self.agent / "auth.json").exists())
-        self.assertFalse((self.agent / "sessions").exists())
-        self.assertFalse((self.agent / "runtime.db").exists())
-        self.assertTrue(json.loads((self.agent / "settings.json").read_text())["bundledSkills"]["websearch"])
-        self.assertIn("opencode-go", json.loads((self.agent / "models.json").read_text())["providers"])
-        self.assertEqual((self.agent / "skills" / "sample" / "SKILL.md").read_text(), "authored skill\n")
-
-    def test_fresh_settings_defaults_survive_recreation(self):
-        result = self.start()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        config = self.agent / "settings.json"
-        self.assertEqual(config.read_bytes(), (self.defaults / "settings.json").read_bytes())
-        self.assertEqual(stat.S_IMODE(config.stat().st_mode), 0o600)
-        original = config.read_bytes(), self.snapshot(config)
-        (self.defaults / "settings.json").write_text('{"bundledSkills":{}}\n')
-        result = self.start()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((config.read_bytes(), self.snapshot(config)), original)
-
-    def test_rebuilt_model_policy_reaches_existing_state(self):
-        # Persisted state predating a model is exactly what purge retains, so the
-        # rebuilt image's catalog must reach it instead of being skipped as present.
-        self.agent.mkdir(parents=True)
-        models = self.agent / "models.json"
-        models.write_text(json.dumps({
-            "defaultModel": "opencode-go/deepseek-flash",
-            "providers": {"opencode-go": {"models": [{"id": "deepseek-flash"}]},
-                          "personal": {"models": [{"id": "keep-me"}]}},
-        }))
-        models.chmod(0o640)
-        result = self.start()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        data = json.loads(models.read_text())
-        entries = {entry["id"] for entry in data["providers"]["opencode-go"]["models"]}
-        self.assertIn("mimo-v2.6-flash", entries)
-        self.assertIn("space-bunny-free", entries)
-        self.assertIn("deepseek-flash", entries)
-        # Unmanaged providers and the user's selections are merged around, not replaced.
-        self.assertEqual(data["providers"]["personal"], {"models": [{"id": "keep-me"}]})
-        self.assertEqual(data["defaultModel"], "opencode-go/deepseek-flash")
-        self.assertEqual(stat.S_IMODE(models.stat().st_mode), 0o640)
-
-    def test_symlink_destination_fails_before_any_seed_write(self):
-        outside = self.root / "outside"
-        outside.mkdir()
-        self.agent.mkdir(parents=True)
-        (self.agent / "skills").symlink_to(outside, target_is_directory=True)
-        self.ready.write_text("stale")
-        result = self.start()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(self.ready.exists())
-        self.assertFalse((self.agent / "settings.json").exists())
-        self.assertEqual(list(outside.iterdir()), [])
-
-    def test_symlink_parent_cannot_redirect_seed_writes(self):
-        outside = self.root / "outside"
-        outside.mkdir()
-        (self.home / ".prime").symlink_to(outside, target_is_directory=True)
-        result = self.start()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(self.ready.exists())
-        self.assertEqual(list(outside.iterdir()), [])
 
     def test_wildcard_trust_is_removed_without_changing_host_config(self):
         trusted = self.root / "trusted"

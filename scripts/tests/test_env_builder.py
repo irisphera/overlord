@@ -10,32 +10,12 @@ from overlord_py.env_builder import build_environment_plan
 class EnvironmentBuilderTests(unittest.TestCase):
     def test_never_forwards_host_api_keys(self):
         plan = build_environment_plan(
-            {"OPENCODE_API_KEY": "test-key"},
+            {"ANTHROPIC_API_KEY": "test-key", "OPENAI_API_KEY": "test-key"},
             home=Path("/tmp/home"),
             workspace_name="workspace",
         )
 
         self.assertFalse(any("test-key" in value for value in plan.exec_env_flags))
-
-    def test_forwards_opencode_session_id_to_container(self):
-        plan = build_environment_plan(
-            {"OPENCODE_SESSION_ID": "session-123"},
-            home=Path("/tmp/home"),
-            workspace_name="workspace",
-        )
-
-        self.assertIn("OPENCODE_SESSION_ID=session-123", plan.exec_env_values)
-        self.assertIn("OPENCODE_SESSION_ID=session-123", plan.exec_env_flags)
-
-    def test_omits_empty_opencode_session_id(self):
-        plan = build_environment_plan(
-            {"OPENCODE_SESSION_ID": ""},
-            home=Path("/tmp/home"),
-            workspace_name="workspace",
-        )
-
-        self.assertNotIn("OPENCODE_SESSION_ID=", plan.exec_env_values)
-        self.assertNotIn("OPENCODE_SESSION_ID=", plan.exec_env_flags)
 
 
 if __name__ == "__main__":

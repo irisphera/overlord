@@ -51,7 +51,7 @@ load_tool_versions() {
   # Embedded defaults keep curl | bash standalone. A local manifest overrides
   # defaults; explicit environment versions override the manifest.
   local -A versions=( [ZELLIJ_VERSION]=0.43.1 [NODE_VERSION]=24.20.0 [NVIM_VERSION]=0.12.5
-    [PRIME_AGENT_VERSION]=0.10.0 [CODEGRAPH_VERSION]=1.6.0 [CLAUDE_CODE_VERSION]=next
+    [CODEGRAPH_VERSION]=1.6.0 [CLAUDE_CODE_VERSION]=next
     [TYPESCRIPT_LANGUAGE_SERVER_VERSION]=6.0.0 [TYPESCRIPT_VERSION]=6.0.3
     [PYRIGHT_VERSION]=1.1.413 [INTELEPHENSE_VERSION]=1.18.5
     [VSCODE_LANGSERVERS_VERSION]=4.10.0 [BASH_LANGUAGE_SERVER_VERSION]=5.6.0
@@ -554,7 +554,7 @@ PATH_BLOCK
 verify_login_shell_tools() {
   [ "$(id -u)" -eq "$TARGET_UID" ] || { die 'login verification requires the target UID'; return 1; }
   local command
-  for command in node npm npx nvim prime-agent git claude; do
+  for command in node npm npx nvim git claude; do
     env -i HOME="$TARGET_HOME" USER="$TARGET_USER" LOGNAME="$TARGET_USER" \
       TERM=xterm-256color PATH=/usr/local/bin:/usr/bin:/bin \
       zsh -lic "$command --version" >/dev/null || { die "$command does not run as $TARGET_USER"; return 1; }
@@ -858,21 +858,6 @@ EOS
 }
 
 
-# --- shared CodeGraph skill for coding agents ---
-ensure_codegraph_skill() {
-  local source destination
-  for source in "${SETUP_DIR:-}/skills/codegraph" /usr/local/share/overlord/skills/codegraph; do
-    if [ -r "$source/SKILL.md" ]; then
-      for destination in "$PRIME_AGENT_CODING_AGENT_DIR/skills/codegraph"; do
-        mkdir -p "$destination"
-        cp -R "$source/." "$destination/"
-      done
-      return
-    fi
-  done
-}
-
-
 # --- lazyvim ---
 install_lazyvim() {
   local nvim_config="${HOME}/.config/nvim"
@@ -927,44 +912,6 @@ install_lazyvim() {
   fi
 }
 
-# --- make zsh default shell (non-interactive) ---
-
-# --- Prime Agent installation ---
-# Release archives come from the channel that upstream install.sh reads
-# (its DOWNLOAD_BASE_URL_DEFAULT). That installer manages a per-user ~/.local
-# install: it always builds a Python kernel venv in $HOME, and its launcher
-# finds the payload relative to $0, which a /usr/local/bin link breaks. The
-# binary itself resolves its assets through the link, defaults to
-# ~/.prime/agent, and builds the kernel venv there on first use.
-install_prime_agent() (
-  set -euo pipefail
-  local destination="/opt/overlord/prime-agent-$PRIME_AGENT_VERSION" stage arch archive
-  local release="https://pub-728493de92a943e2a9b2d17b4719f318.r2.dev/releases/v$PRIME_AGENT_VERSION"
-  if [ ! -x "$destination/prime-agent" ]; then
-    [ ! -e "$destination" ] && [ ! -L "$destination" ] || { die "incomplete installation exists: $destination"; exit 1; }
-    case "$(uname -m)" in
-      x86_64|amd64) arch=x64 ;;
-      aarch64|arm64) arch=arm64 ;;
-      *) die 'unsupported CPU architecture'; exit 1 ;;
-    esac
-    stage="$(mktemp -d /opt/overlord/.prime.XXXXXXXX)"
-    trap 'rm -rf "$stage"' EXIT
-    archive="prime-agent-$PRIME_AGENT_VERSION-linux-$arch.tar.gz"
-    download "$release/$archive" "$stage/$archive"
-    download "$release/SHA256SUMS" "$stage/SHA256SUMS"
-    (cd "$stage"; grep "  $archive\$" SHA256SUMS | sha256sum --check --status)
-    mkdir "$stage/runtime"
-    # Ignore archive owner IDs, which may be unmapped in rootless builds.
-    tar --no-same-owner -xzf "$stage/$archive" -C "$stage/runtime"
-    verify_version "$stage/runtime/prime-agent" "$PRIME_AGENT_VERSION"
-    chmod -R a+rX "$stage/runtime"
-    mv "$stage/runtime" "$destination"
-  fi
-  verify_version "$destination/prime-agent" "$PRIME_AGENT_VERSION"
-  publish_binary "$destination/prime-agent" prime-agent
-)
-
-
 # CLAUDE_CODE_VERSION may name an npm dist-tag (default: next). Resolve it to the
 # version it points at now, so each release gets its own verified distribution
 # and a re-run picks up the newer release.
@@ -995,6 +942,15 @@ remove_codex() {
   rm -rf /opt/overlord/codex-*
 }
 
+# Prime Agent is no longer installed. Remove the distributions earlier runs
+# published; the account's ~/.prime state stays.
+remove_prime_agent() {
+  if [ -L /usr/local/bin/prime-agent ] && [[ "$(readlink /usr/local/bin/prime-agent)" == /opt/overlord/prime-agent-* ]]; then
+    rm -f /usr/local/bin/prime-agent
+  fi
+  rm -rf /opt/overlord/prime-agent-*
+}
+
 # Shared Python I/O keeps managed formats atomic and preserves permissions.
 python_config() {
   { config_python_helpers; cat; } | /usr/bin/python3 - "$@"
@@ -1002,85 +958,11 @@ python_config() {
 
 config_python_helpers() {
   cat <<'PY_HELPERS'
-import json
 import os
 import stat
 import sys
 import tempfile
 from pathlib import Path
-
-def parse_jsonc(text):
-    """Parse JSON with comments and trailing commas, as Prime Agent writes it."""
-    cleaned = []
-    i = 0
-    in_string = False
-    escaped = False
-    while i < len(text):
-        ch = text[i]
-        if in_string:
-            cleaned.append(ch)
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_string = False
-            i += 1
-            continue
-        if ch == '"':
-            in_string = True
-            cleaned.append(ch)
-            i += 1
-            continue
-        if ch == "/" and i + 1 < len(text) and text[i + 1] == "/":
-            i += 2
-            while i < len(text) and text[i] not in "\r\n":
-                i += 1
-            continue
-        if ch == "/" and i + 1 < len(text) and text[i + 1] == "*":
-            i += 2
-            while i + 1 < len(text) and text[i : i + 2] != "*/":
-                i += 1
-            i += 2
-            continue
-        cleaned.append(ch)
-        i += 1
-
-    text = "".join(cleaned)
-    result = []
-    i = 0
-    in_string = False
-    escaped = False
-    while i < len(text):
-        ch = text[i]
-        if in_string:
-            result.append(ch)
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_string = False
-            i += 1
-            continue
-        if ch == '"':
-            in_string = True
-            result.append(ch)
-            i += 1
-            continue
-        if ch == ",":
-            j = i + 1
-            while j < len(text) and text[j].isspace():
-                j += 1
-            if j < len(text) and text[j] in "}]":
-                i += 1
-                continue
-        result.append(ch)
-        i += 1
-    parsed = json.loads("".join(result))
-    if not isinstance(parsed, dict):
-        raise ValueError("settings root must be an object")
-    return parsed
 
 def ensure_directory(path):
     path = Path(path).absolute()
@@ -1101,12 +983,6 @@ def read_text(path):
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             raise ValueError("configuration must be a regular file")
         return stream.read()
-
-def mapping(parent, key):
-    value = parent.setdefault(key, {})
-    if not isinstance(value, dict):
-        raise ValueError("configuration entry must be a mapping")
-    return value
 
 def write_file(path, original, rendered):
     if original == rendered:
@@ -1141,469 +1017,7 @@ def write_file(path, original, rendered):
 PY_HELPERS
 }
 
-install_skills_from_source() {
-  local source="$1"
-  shift
-  if npx --yes skills add "$source" "$@" --global --agent pi --yes --copy --full-depth \
-    2>&1 | sed "s|^|[skills:$source] |"; then
-    info "installed skills from $source"
-  else
-    warn "failed to install skills from $source"
-  fi
-}
-
-install_prime_agent_skills() {
-  if ! command -v npx >/dev/null 2>&1; then
-    warn "npx unavailable; skipping Prime Agent skill installation"
-    return 0
-  fi
-  info "installing shared skills for Prime Agent..."
-  # Curated set: the upstream collections are large and every installed skill
-  # costs prompt surface, so install only the skills this setup uses.
-  # grill-me and grill-with-docs delegate to grilling and domain-modeling.
-  install_skills_from_source mattpocock/skills \
-    --skill setup-matt-pocock-skills \
-    --skill grill-me \
-    --skill grill-with-docs \
-    --skill grilling \
-    --skill domain-modeling
-  install_skills_from_source cursor/plugins \
-    --skill thermos \
-    --skill thermo-nuclear-review \
-    --skill thermo-nuclear-code-quality-review
-
-  # The skills CLI targets Pi; copy assets into the selected harness directories.
-  local pi_skills="$HOME/.pi/agent/skills"
-  local agent_skills
-  if [ -d "$pi_skills" ]; then
-      for agent_skills in "$PRIME_AGENT_CODING_AGENT_DIR/skills"; do
-        mkdir -p "$agent_skills"
-        cp -a "$pi_skills/." "$agent_skills/"
-        info "synced Pi skills to $agent_skills"
-      done
-  else
-    warn "Pi skills directory was not created: $pi_skills"
-  fi
-}
-
-# --- optional Prime Agent integration keys ---
-
-# Read one secret from the controlling terminal, hidden. Prints the value, or
-# nothing when no terminal is attached.
-read_agent_secret() {
-  local prompt="$1" value="" tty_fd
-  # A controlling terminal is not guaranteed even when /dev/tty exists.
-  if ! exec {tty_fd}<>/dev/tty 2>/dev/null; then
-    return 1
-  fi
-  printf '%s' "$prompt" >&"$tty_fd" || true
-  IFS= read -r -s value <&"$tty_fd" || value=""
-  printf '\n' >&"$tty_fd" || true
-  exec {tty_fd}>&-
-  printf '%s' "$value"
-}
-
-# Report which optional integration keys are already stored in the agent dir.
-prime_agent_key_status() {
-  python_config "$1" "$2" <<'PY'
-import sys
-from pathlib import Path
-
-def load(path):
-    original = read_text(path)
-    if original is None or not original.strip():
-        return {}
-    try:
-        return parse_jsonc(original)
-    except Exception:
-        return {}
-
-auth = load(Path(sys.argv[1]))
-settings = load(Path(sys.argv[2]))
-credential = auth.get("serper")
-serper = isinstance(credential, dict) and credential.get("type") == "api_key" and bool(str(credential.get("key") or "").strip())
-servers = settings.get("mcpServers")
-context7 = servers.get("context7") if isinstance(servers, dict) and isinstance(servers.get("context7"), dict) else {}
-headers = context7.get("headers") if isinstance(context7.get("headers"), dict) else {}
-context7_stored = bool(str(headers.get("CONTEXT7_API_KEY") or "").strip())
-print(f"context7={'stored' if context7_stored else 'missing'}")
-print(f"serper={'stored' if serper else 'missing'}")
-PY
-}
-
-# Prompt for the optional Context7 and Serper keys and store them for Prime
-# Agent: the Serper credential it reads for the bundled websearch skill, and the
-# header it sends to the Context7 MCP server. CONTEXT7_API_KEY and SERPER_API_KEY
-# win over a prompt, so headless setups (container initialization, CI) never
-# block. Prompts read the controlling terminal and a blank answer keeps the
-# stored key.
-configure_prime_agent_api_keys() {
-  local agent_dir="${PRIME_AGENT_CODING_AGENT_DIR:-$TARGET_HOME/.prime/agent}"
-  local auth_path="$agent_dir/auth.json"
-  local settings_path="$agent_dir/settings.json"
-  local context7_key="${CONTEXT7_API_KEY:-}"
-  local serper_key="${SERPER_API_KEY:-}"
-  local stored_context7=missing stored_serper=missing
-  local stored label
-
-  stored="$(prime_agent_key_status "$auth_path" "$settings_path")"
-  case "$stored" in *context7=stored*) stored_context7=stored ;; esac
-  case "$stored" in *serper=stored*) stored_serper=stored ;; esac
-
-  # Prompt only when setup talks to a terminal. Container initialization runs
-  # without one and must not block.
-  if [ -r /dev/tty ] && { [ -t 1 ] || [ -t 2 ]; }; then
-    if [ -z "$context7_key" ]; then
-      label='[blank to skip]'
-      if [ "$stored_context7" = stored ]; then label='[Enter keeps the stored key]'; fi
-      context7_key="$(read_agent_secret "Context7 API key (https://context7.com/dashboard) $label: " || true)"
-    fi
-    if [ -z "$serper_key" ]; then
-      label='[blank to skip]'
-      if [ "$stored_serper" = stored ]; then label='[Enter keeps the stored key]'; fi
-      serper_key="$(read_agent_secret "Serper API key (https://serper.dev) $label: " || true)"
-    fi
-  fi
-
-  context7_key="${context7_key//$'\n'/}"
-  serper_key="${serper_key//$'\n'/}"
-  case "$context7_key" in
-    ""|ctx7sk*) ;;
-    *) warn "Context7 API keys normally start with 'ctx7sk'" ;;
-  esac
-
-  if [ -z "$context7_key" ] && [ -z "$serper_key" ]; then
-    local missing_keys=''
-    if [ "$stored_context7" = missing ]; then missing_keys='Context7'; fi
-    if [ "$stored_serper" = missing ]; then
-      if [ -n "$missing_keys" ]; then
-        missing_keys="$missing_keys and Serper"
-      else
-        missing_keys='Serper'
-      fi
-    fi
-    if [ -n "$missing_keys" ]; then
-      warn "no $missing_keys API key: export CONTEXT7_API_KEY and SERPER_API_KEY and rerun setup.sh, or run setup.sh from a terminal to be prompted"
-    else
-      info "Prime Agent API keys already stored"
-    fi
-    return 0
-  fi
-
-  local secrets_file status=0
-  secrets_file="$(mktemp)"
-  chmod 600 "$secrets_file"
-  printf 'context7=%s\nserper=%s\n' "$context7_key" "$serper_key" > "$secrets_file"
-  # Keep the heredoc on a plain command: `declare -f` re-renders an `if` that
-  # routes a heredoc into an unparsable function body.
-  python_config "$auth_path" "$settings_path" "$secrets_file" <<'PY' || status=1
-import json
-import sys
-from pathlib import Path
-
-auth_path, settings_path, secrets_path = (Path(argument) for argument in sys.argv[1:4])
-values = {}
-for line in secrets_path.read_text(encoding="utf-8").splitlines():
-    name, separator, value = line.partition("=")
-    if separator:
-        values[name] = value.strip()
-
-def load(path):
-    original = read_text(path)
-    if original is None or not original.strip():
-        return {}, original
-    return parse_jsonc(original), original
-
-try:
-    if values.get("serper"):
-        auth, original = load(auth_path)
-        auth["serper"] = {"type": "api_key", "key": values["serper"]}
-        write_file(auth_path, original, json.dumps(auth, indent=2, sort_keys=True) + "\n")
-    if values.get("context7"):
-        settings, original = load(settings_path)
-        server = mapping(mapping(settings, "mcpServers"), "context7")
-        server.setdefault("type", "http")
-        server.setdefault("url", "https://mcp.context7.com/mcp")
-        server.setdefault("enabled", True)
-        mapping(server, "headers")["CONTEXT7_API_KEY"] = values["context7"]
-        write_file(settings_path, original, json.dumps(settings, indent=2, sort_keys=True) + "\n")
-except Exception as error:
-    print(f"could not store Prime Agent API keys: {type(error).__name__}", file=sys.stderr)
-    raise SystemExit(1)
-PY
-  if [ "$status" -eq 0 ]; then
-    info "stored Prime Agent API keys in $agent_dir"
-  else
-    warn "failed to store Prime Agent API keys in $agent_dir"
-  fi
-  rm -f "$secrets_file"
-}
-
-configure_prime_agent_tools() {
-  info "enabling Prime Agent web search and Context7 tools..."
-  local settings_paths=("${PRIME_AGENT_CODING_AGENT_DIR:-$TARGET_HOME/.prime/agent}/settings.json")
-  python_config "${settings_paths[@]}" <<'PYEOF'
-import json
-import os
-from pathlib import Path
-import sys
-
-seen = set()
-for raw_path in sys.argv[1:]:
-    path = Path(raw_path).expanduser()
-    key = str(path.resolve(strict=False))
-    if key in seen:
-        continue
-    seen.add(key)
-    try:
-        original = read_text(path)
-        settings = parse_jsonc(original) if original is not None else {}
-        before = json.dumps(settings, sort_keys=True)
-        settings["enableBuiltinSkills"] = True
-        bundled = mapping(settings, "bundledSkills")
-        bundled["websearch"] = True
-        servers = mapping(settings, "mcpServers")
-        # Rebuild the entry instead of replacing it: setup stores the Context7
-        # API key header here and users may add their own fields.
-        context7 = servers.get("context7")
-        context7 = dict(context7) if isinstance(context7, dict) else {}
-        context7.update({
-            "type": "http",
-            "url": "https://mcp.context7.com/mcp",
-            "enabled": True,
-        })
-        servers["context7"] = context7
-        if os.environ.get("SETUP_PROFILE", "native") == "container":
-            servers["runpod-docs"] = {"type": "http", "url": "https://docs.runpod.io/mcp", "enabled": True}
-        else:
-            servers.pop("runpod-docs", None)
-
-        # Selections that point at a model setup no longer manages fall back to
-        # DeepSeek Flash, the default opencode-go model. Any other choice stays,
-        # including the other managed models and the user's own models.
-        default_provider, default_model = "opencode-go", "deepseek-flash"
-        # Keep in sync with `retired` in configure_prime_agent_models.
-        retired_models = {
-            "azure-openai-responses": ("gpt-5.6-sol", "gpt-5.6-luna", "grok-4.6", "gpt-6-astra"),
-            "opencode-go": ("gpt-5.6-luna", "union-alpha", "deepseek-v4.1-flash"),
-        }
-
-        def is_retired(model, provider=None):
-            if not isinstance(model, str):
-                return False
-            prefix, separator, model_id = model.rpartition("/")
-            return model_id in retired_models.get(prefix if separator else provider, ())
-
-        recent = settings.get("recentModels")
-        if isinstance(recent, list):
-            settings["recentModels"] = recent = [model for model in recent if not is_retired(model)]
-        selected = settings.get("defaultModel")
-        if not (isinstance(selected, str) and selected.strip()) or is_retired(selected, settings.get("defaultProvider")):
-            settings["defaultModel"] = default_model
-            settings["defaultProvider"] = default_provider
-            fallback = f"{default_provider}/{default_model}"
-            if isinstance(recent, list) and fallback not in recent:
-                settings["recentModels"] = [fallback] + recent
-
-        if before != json.dumps(settings, sort_keys=True):
-            write_file(path, original, json.dumps(settings, indent=2, sort_keys=True) + "\n")
-    except Exception as error:
-        print(f"could not update {path}: {type(error).__name__}", file=sys.stderr)
-        continue
-PYEOF
-
-  # Add the Context7 routing skill to the Prime native root.
-  local agent_dirs=("$PRIME_AGENT_CODING_AGENT_DIR")
-  local agent_dir
-  for agent_dir in "${agent_dirs[@]}"; do
-    if ! mkdir -p "$agent_dir/skills/context7" 2>/dev/null; then
-      warn "skipping unwritable $agent_dir (run as root to provision it)"
-      continue
-    fi
-    cat > "$agent_dir/skills/context7/SKILL.md" <<'SKILLEOF'
----
-name: context7
-description: Look up current library and framework documentation through Context7 MCP. Use when API details, current examples, configuration, or version-specific behavior are needed.
----
-
-# Context7
-
-Use the tools exposed by the `context7` MCP server to resolve a library and retrieve its current documentation. Prefer Context7 over memory when implementation depends on current APIs or version-specific behavior.
-SKILLEOF
-  done
-  if [ "$SETUP_PROFILE" = container ]; then
-    mkdir -p "$PRIME_AGENT_CODING_AGENT_DIR/skills/runpod-docs"
-    cat > "$PRIME_AGENT_CODING_AGENT_DIR/skills/runpod-docs/SKILL.md" <<'RUNPOD_SKILL'
----
-name: runpod-docs
-description: Search official Runpod documentation through the public Runpod Docs MCP.
----
-
-# Runpod Docs
-
-Use the Runpod Docs MCP tools for current Runpod product documentation.
-RUNPOD_SKILL
-  fi
-  info "websearch enabled (Serper key: setup prompt, SERPER_API_KEY, or prime-agent /login -> MCP Connections -> Serper)"
-  info "Context7 MCP server configured (key: setup prompt or CONTEXT7_API_KEY)"
-}
-
-configure_prime_agent_models() {
-  python_config "${PRIME_AGENT_CODING_AGENT_DIR:-$TARGET_HOME/.prime/agent}/models.json" <<'PYEOF_PRIME'
-import copy
-import json
-
-# Prime auto-compacts when contextTokens > contextWindow - reserveTokens, and
-# reserveTokens defaults to 16384 (compaction.ts). Every managed model must
-# compact at 150k, so the window is that threshold plus the reserve; a model's
-# true provider window is deliberately not used.
-AUTOCOMPACT_TOKENS = 150000
-RESERVE_TOKENS = 16384
-WINDOW = AUTOCOMPACT_TOKENS + RESERVE_TOKENS
-# Prime 0.9.5 sends min(maxTokens, 32000) as every request's output cap, and a
-# custom model without maxTokens defaults to 16384. Output cannot be uncapped
-# from models.json (maxTokens must be positive), so managed models carry
-# Prime's own ceiling and no lower limit of their own.
-MAX_TOKENS = 32000
-
-desired = {
-    "google-vertex": [("gemini-3.8-flash", "Gemini 3.8 Flash")],
-    "opencode-go": [
-        ("deepseek-flash", "DeepSeek Flash"),
-        ("muse-spark-1.3-contributor", "Muse Spark 1.3 Contributor"),
-        ("mimo-v2.6-flash", "MiMo V2.6 Flash"),
-        ("mimo-v2.6-pro", "MiMo V2.6 Pro"),
-        ("space-bunny-free", "Space Bunny Free"),
-    ],
-}
-# Previously managed entries. Re-runs remove them from existing state; models a
-# user added to the same providers are kept. Prime's own built-in catalog is
-# not affected by models.json and still lists its models for configured keys.
-retired = {
-    "azure-openai-responses": ("gpt-5.6-sol", "gpt-5.6-luna", "grok-4.6", "gpt-6-astra"),
-    "opencode-go": ("gpt-5.6-luna", "union-alpha", "deepseek-v4.1-flash"),
-}
-
-for raw in sys.argv[1:]:
-    path = Path(raw)
-    try:
-        original = read_text(path)
-        data = json.loads(original) if original is not None else {}
-        if not isinstance(data, dict):
-            raise ValueError("models must be a mapping")
-        before = copy.deepcopy(data)
-        defaults = mapping(data, "defaults")
-        defaults.update(contextWindow=WINDOW, maxInputTokens=WINDOW, limitTokens=WINDOW, reasoning=True)
-        providers = mapping(data, "providers")
-        for provider_id, model_ids in retired.items():
-            provider = providers.get(provider_id)
-            if not isinstance(provider, dict):
-                continue
-            entries = provider.get("models")
-            if isinstance(entries, list):
-                provider["models"] = [
-                    entry for entry in entries
-                    if not (isinstance(entry, dict) and entry.get("id") in model_ids)
-                ]
-            overrides = provider.get("modelOverrides")
-            if isinstance(overrides, dict):
-                for model_id in model_ids:
-                    overrides.pop(model_id, None)
-                # Older setups wrote a 256k "*" override. Prime ignores unknown IDs,
-                # so it never applied, but it misstates the managed window.
-                overrides.pop("*", None)
-            if provider_id not in desired:
-                # Prime rejects a provider with no models, overrides, or endpoint
-                # settings, which would fail the whole file; drop what is left empty.
-                for key in ("models", "modelOverrides"):
-                    if provider.get(key) in ([], {}):
-                        del provider[key]
-                if not provider:
-                    del providers[provider_id]
-        for provider_id, models in desired.items():
-            provider = mapping(providers, provider_id)
-            entries = provider.setdefault("models", [])
-            if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
-                raise ValueError("models must be a list of mappings")
-            overrides = mapping(provider, "modelOverrides")
-            overrides.pop("*", None)
-            for model_id, name in models:
-                fields = dict(contextWindow=WINDOW, maxInputTokens=WINDOW, limitTokens=WINDOW,
-                              maxTokens=MAX_TOKENS, reasoning=True)
-                matching = [entry for entry in entries if entry.get("id") == model_id]
-                if not matching:
-                    matching = [{"id": model_id}]
-                    entries.extend(matching)
-                if model_id in ("mimo-v2.6-flash", "mimo-v2.6-pro"):
-                    # The Zen gateway serves both v2.6 MiMo models only through the OpenAI
-                    # Chat Completions API; /responses and /messages answer 503 (probed 2026-09-22).
-                    fields["api"] = "openai-completions"
-                    fields["baseUrl"] = "https://opencode.ai/zen/go/v1"
-                    # The gateway rejects minimal/xhigh/max. Leave those selectors unsupported
-                    # so Prime clamps a saved level instead of sending a rejected effort.
-                    fields["thinkingLevelMap"] = {
-                        "off": "none", "minimal": None, "low": "low",
-                        "medium": "medium", "high": "high", "xhigh": None, "max": None,
-                    }
-                if model_id == "space-bunny-free":
-                    # The gateway lists Space Bunny only under this ID, on its OpenAI
-                    # Chat Completions route. It accepts minimal through max but rejects
-                    # "none" (probed 2026-09-23), so off is unsupported: Prime clamps it
-                    # to minimal instead of sending its default "none". xhigh and max
-                    # must be mapped explicitly or Prime hides them.
-                    fields["api"] = "openai-completions"
-                    fields["baseUrl"] = "https://opencode.ai/zen/go/v1"
-                    fields["thinkingLevelMap"] = {
-                        "off": None, "minimal": "minimal", "low": "low",
-                        "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max",
-                    }
-                if model_id == "muse-spark-1.3-contributor":
-                    # The gateway accepts minimal through max and rejects "none". Prime's
-                    # compaction requests no effort, and the Responses builder then sends
-                    # thinkingLevelMap.off, defaulting to "none" unless off is null. This
-                    # entry replaces Prime's built-in one, whose off: null is lost, so the
-                    # whole map is written here; xhigh and max must be explicit or Prime hides them.
-                    # The route is lost too: Prime falls back to Chat Completions, which the
-                    # gateway refuses for this model ("Model does not support this protocol").
-                    fields["api"] = "openai-responses"
-                    fields["baseUrl"] = "https://opencode.ai/zen/go/v1"
-                    fields["thinkingLevelMap"] = {
-                        "off": None, "minimal": "minimal", "low": "low",
-                        "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max",
-                    }
-                override = mapping(overrides, model_id)
-                override.update(copy.deepcopy(fields))
-                for entry in matching:
-                    # The suffix names where the model auto-compacts, not its provider window.
-                    entry.update(fields, name=f"{name} ({AUTOCOMPACT_TOKENS // 1000}k)")
-                    # Muse Spark's built-in entry takes images; this entry replaces it.
-                    if model_id in ("mimo-v2.6-flash", "mimo-v2.6-pro", "space-bunny-free",
-                                    "muse-spark-1.3-contributor"):
-                        entry.setdefault("input", ["text", "image"])
-                    if model_id == "deepseek-flash":
-                        # Gateway accepts none/minimal/low/medium/high/xhigh/max (probed 2026-09-10).
-                        for level in ("off", "minimal", "low", "medium", "high", "xhigh", "max"):
-                            value = "none" if level == "off" else level
-                            mapping(entry, "thinkingLevelMap")[level] = value
-                            mapping(override, "thinkingLevelMap")[level] = value
-                    if provider_id == "google-vertex":
-                        entry.setdefault("input", ["text", "image"])
-            if provider_id == "opencode-go":
-                # Console Go rejects requests without x-opencode-session (HTTP 400).
-                # Prime resolves the value from the environment when set, else runs
-                # the command (cached per process): explicit override, per-workspace
-                # ID in containers (OVERLORD_WORKSPACE), per-host ID elsewhere.
-                mapping(provider, "headers").setdefault(
-                    "x-opencode-session",
-                    "!echo ${OPENCODE_SESSION_ID:-${OVERLORD_WORKSPACE:-$(hostname)}} | tr -cs 'A-Za-z0-9_.-' '-'",
-                )
-        if before != data:
-            write_file(path, original, json.dumps(data, indent=2, sort_keys=True) + "\n")
-    except (OSError, UnicodeError, ValueError, TypeError) as error:
-        print(f"skipping invalid or unwritable Prime models in {path}: {type(error).__name__}", file=sys.stderr)
-PYEOF_PRIME
-}
-
+# --- make zsh default shell (non-interactive) ---
 make_zsh_default() {
   local shell
   shell="$(command -v zsh)"
@@ -1621,12 +1035,7 @@ configure_user() {
   ensure_node_shell_rc
   ensure_zellij_config
   ensure_zellij_autostart
-  ensure_codegraph_skill
   install_lazyvim
-  install_prime_agent_skills
-  configure_prime_agent_tools
-  configure_prime_agent_api_keys
-  configure_prime_agent_models
   verify_login_shell_tools
 }
 
@@ -1650,7 +1059,6 @@ setup_system() {
     # files in the selected account's existing agent directories.
     export HOME=/root USER=root LOGNAME=root
     unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
-    unset PRIME_AGENT_CODING_AGENT_DIR
     install_node
     install_language_servers
     install_zellij
@@ -1658,9 +1066,9 @@ setup_system() {
     install_codegraph
     install_uv
     install_aws_cli
-    install_prime_agent
     install_claude_code
     remove_codex
+    remove_prime_agent
   )
   make_zsh_default
   # Transfer function definitions, not a user-editable root script. User startup
@@ -1697,10 +1105,9 @@ main() {
   load_tool_versions
   export SETUP_PROFILE SETUP_DIR
   export LAZYVIM_REPO="${LAZYVIM_REPO:-https://github.com/LazyVim/starter}"
-  export PRIME_AGENT_CODING_AGENT_DIR="${PRIME_AGENT_CODING_AGENT_DIR:-$TARGET_HOME/.prime/agent}"
   if [ "$(id -u)" -ne 0 ]; then
     sudo -n true || { die 'passwordless sudo is required; run setup as root with --user NAME'; return 1; }
-    { declare -f; printf '\nsetup_system\n'; } | sudo -n --preserve-env=TARGET_USER,TARGET_UID,TARGET_GID,TARGET_HOME,SETUP_DIR,SETUP_PROFILE,ZELLIJ_VERSION,NODE_VERSION,NVIM_VERSION,PRIME_AGENT_VERSION,CODEGRAPH_VERSION,CLAUDE_CODE_VERSION,TYPESCRIPT_LANGUAGE_SERVER_VERSION,TYPESCRIPT_VERSION,PYRIGHT_VERSION,INTELEPHENSE_VERSION,VSCODE_LANGSERVERS_VERSION,BASH_LANGUAGE_SERVER_VERSION,YAML_LANGUAGE_SERVER_VERSION,JDTLS_VERSION,JDTLS_JAVA_VERSION,LAZYVIM_REPO,PRIME_AGENT_CODING_AGENT_DIR bash -s
+    { declare -f; printf '\nsetup_system\n'; } | sudo -n --preserve-env=TARGET_USER,TARGET_UID,TARGET_GID,TARGET_HOME,SETUP_DIR,SETUP_PROFILE,ZELLIJ_VERSION,NODE_VERSION,NVIM_VERSION,CODEGRAPH_VERSION,CLAUDE_CODE_VERSION,TYPESCRIPT_LANGUAGE_SERVER_VERSION,TYPESCRIPT_VERSION,PYRIGHT_VERSION,INTELEPHENSE_VERSION,VSCODE_LANGSERVERS_VERSION,BASH_LANGUAGE_SERVER_VERSION,YAML_LANGUAGE_SERVER_VERSION,JDTLS_VERSION,JDTLS_JAVA_VERSION,LAZYVIM_REPO bash -s
   else
     setup_system
   fi

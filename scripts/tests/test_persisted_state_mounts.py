@@ -36,7 +36,6 @@ class PersistedStateMountTests(unittest.TestCase):
         self.sources = BindSourcePaths(
             workspace=self.paths.workspace,
             zsh_data=self.paths.state.zsh_data,
-            prime_agent_data=self.paths.state.prime_agent_data,
             claude_data=self.paths.state.claude_data,
         )
 
@@ -47,7 +46,6 @@ class PersistedStateMountTests(unittest.TestCase):
         mounts = [
             self._mount(self.sources.workspace, "/workspace"),
             self._mount(self.sources.zsh_data, "/home/overlord/.zsh_data"),
-            self._mount(self.sources.prime_agent_data, "/home/overlord/.prime/agent"),
             self._mount(self.sources.claude_data, "/home/overlord/.claude"),
         ]
         return mounts
@@ -74,14 +72,12 @@ class PersistedStateMountTests(unittest.TestCase):
         self.assertEqual((sentinel.stat().st_ino, sentinel.stat().st_mode, sentinel.stat().st_uid, sentinel.stat().st_gid),
                          (before.st_ino, before.st_mode, before.st_uid, before.st_gid))
         self.assertTrue(self.paths.state.zsh_data.is_dir())
-        self.assertTrue(self.paths.state.prime_agent_data.is_dir())
     def test_only_supported_state_directories_are_created(self):
         result = ensure_state_dir(self.paths.state)
 
         self.assertTrue(result.zsh_data_created)
-        self.assertTrue(result.prime_agent_data_created)
         self.assertEqual({path.name for path in self.paths.state.root.iterdir()},
-                         {"zsh-data", "prime-agent-data", "claude-data", ".codegraph"})
+                         {"zsh-data", "claude-data", ".codegraph"})
         # Claude Code stores login credentials there.
         self.assertEqual(self.paths.state.claude_data.stat().st_mode & 0o777, 0o700)
 
@@ -99,7 +95,7 @@ class PersistedStateMountTests(unittest.TestCase):
             for legacy in (False, True):
                 with self.subTest(overrides=overrides, legacy=legacy):
                     mounts = self._mounts()
-                    mounts[3].update(overrides)
+                    mounts[2].update(overrides)
                     with self.assertRaises(MountSafetyFailure):
                         verify_persisted_state_mounts(
                             InspectEngine(mounts), "container", expected_sources=self.sources,
@@ -112,10 +108,10 @@ class PersistedStateMountTests(unittest.TestCase):
             cwd=self.workspace, env={},
         )
         self.assertTrue(result.access_matches)
-        self.assertEqual(result.prime_agent_data.source, str(self.sources.prime_agent_data))
+        self.assertEqual(result.zsh_data.source, str(self.sources.zsh_data))
         self.assertEqual(result.claude_data.source, str(self.sources.claude_data))
     def test_required_mounts_remain_fail_closed_in_legacy_removal_mode(self):
-        for index in range(3):
+        for index in range(2):
             for overrides in ({"Source": str(self.workspace / "other")}, {"RW": False}, {"Type": "volume"}, None):
                 with self.subTest(index=index, overrides=overrides):
                     mounts = self._mounts()
@@ -130,7 +126,8 @@ class PersistedStateMountTests(unittest.TestCase):
                             cwd=self.workspace, env={}, allow_legacy_access=True,
                         )
     def test_obsolete_agent_mounts_are_extra_access_not_required_state(self):
-        for destination in ("/home/overlord/.omp", "/home/overlord/.omp/agent", "/home/overlord/.omp/agent/config"):
+        for destination in ("/home/overlord/.omp", "/home/overlord/.omp/agent", "/home/overlord/.omp/agent/config",
+                            "/home/overlord/.prime/agent"):
             with self.subTest(destination=destination):
                 mounts = self._mounts() + [self._mount(self.paths.state.root / "omp-agent-data", destination)]
                 with self.assertRaises(MountSafetyFailure):
@@ -144,7 +141,7 @@ class PersistedStateMountTests(unittest.TestCase):
                 )
                 self.assertFalse(result.access_matches)
     def test_duplicate_and_descendant_binds_cannot_shadow_persisted_state(self):
-        for destination in ("/workspace", "/home/overlord/.zsh_data", "/home/overlord/.prime/agent", "/home/overlord/.claude"):
+        for destination in ("/workspace", "/home/overlord/.zsh_data", "/home/overlord/.claude"):
             for suffix in ("", "/shadow"):
                 for legacy in (False, True):
                     with self.subTest(destination=destination, suffix=suffix, legacy=legacy):
@@ -175,7 +172,7 @@ class PersistedStateMountTests(unittest.TestCase):
                     cwd=self.workspace, env={}, allow_legacy_access=True,
                 )
                 self.assertFalse(removable.access_matches)
-                self.assertEqual(removable.prime_agent_data.source, str(self.sources.prime_agent_data))
+                self.assertEqual(removable.zsh_data.source, str(self.sources.zsh_data))
 
     def test_legacy_access_does_not_relax_persisted_state_ownership(self):
         for overrides in ({"Source": str(self.workspace.parent / "other")}, {"RW": False}, {"Type": "volume"}):

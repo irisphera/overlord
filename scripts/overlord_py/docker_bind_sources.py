@@ -15,7 +15,6 @@ from overlord_py.paths import WorkspacePaths
 class BindSourcePaths:
     workspace: Path
     zsh_data: Path
-    prime_agent_data: Path
     claude_data: Path
 
 
@@ -141,6 +140,5 @@ def bind_source_paths(paths: WorkspacePaths) -> BindSourcePaths:
     return BindSourcePaths(
         workspace=paths.workspace,
         zsh_data=paths.state.zsh_data,
-        prime_agent_data=paths.state.prime_agent_data,
         claude_data=paths.state.claude_data,
     )

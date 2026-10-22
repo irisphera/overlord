@@ -84,7 +84,7 @@ def run_container_command(engine: ContainerEngine, paths: WorkspacePaths, option
     home = Path(host_env.get("HOME", str(Path.home())))
     environment = build_environment_plan(host_env, home=home, workspace_name=paths.identity.workspace_name)
     with workspace_lock(paths.workspace):
-        running = ensure_running(engine, paths, environment.exec_env_flags, env=host_env, home=home, stage=stdout_stage)
+        running = ensure_running(engine, paths, environment.exec_env_flags, env=host_env, stage=stdout_stage)
         write_messages(running.messages)
         target = replace(paths, identity=replace(paths.identity, container_name=running.container_id))
     # The interactive terminal never holds the lifecycle lock.

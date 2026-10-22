@@ -65,7 +65,6 @@ class FakeLifecycleEngine:
         mounts = [
             {"Type": "bind", "Source": str(self.mount_workspace), "Destination": "/workspace", "RW": True},
             {"Type": "bind", "Source": str(sources.zsh_data), "Destination": "/home/overlord/.zsh_data", "RW": True},
-            {"Type": "bind", "Source": str(sources.prime_agent_data), "Destination": "/home/overlord/.prime/agent", "RW": True},
         ]
         if self.claude_mount:
             mounts.append({"Type": "bind", "Source": str(sources.claude_data), "Destination": "/home/overlord/.claude", "RW": True})
@@ -167,7 +166,7 @@ class ContainerLifecycleTests(unittest.TestCase):
                 mounts = json.loads(engine._inspect_mounts())[0]["Mounts"]
                 self.assertEqual({mount["Source"] for mount in mounts}, {
                     str(paths.workspace), str(paths.state.zsh_data),
-                    str(paths.state.prime_agent_data), str(paths.state.claude_data),
+                    str(paths.state.claude_data),
                 })
                 self.assertEqual([(path.stat().st_mode, path.stat().st_uid, path.stat().st_gid) for path in (home, home / ".ssh", home / ".gitconfig")], before)
 
@@ -178,11 +177,12 @@ class ContainerLifecycleTests(unittest.TestCase):
             ("sibling", "/unrelated", False),
             ("engine.sock", "/var/run/docker.sock", True),
             ("omp-agent-data", "/home/overlord/.omp/agent", True),
+            ("prime-agent-data", "/home/overlord/.prime/agent", True),
         ):
             with self.subTest(destination=destination), tempfile.TemporaryDirectory() as tmp:
                 paths = build_workspace_paths(Path(tmp), script_path=ROOT / "scripts/overlord")
                 ensure_state_dir(paths.state)
-                session = paths.state.prime_agent_data / "session.json"
+                session = paths.state.zsh_data / "history"
                 session.write_text("saved session")
                 session.chmod(0o600)
                 before = session.stat()
@@ -196,15 +196,14 @@ class ContainerLifecycleTests(unittest.TestCase):
                 self.assertEqual(session.read_text(), "saved session")
                 self.assertEqual((session.stat().st_mode, session.stat().st_uid, session.stat().st_gid), (before.st_mode, before.st_uid, before.st_gid))
                 self.assertEqual({mount["Source"] for mount in json.loads(engine._inspect_mounts())[0]["Mounts"]}, {
-                    str(paths.workspace), str(paths.state.zsh_data), str(paths.state.prime_agent_data),
-                    str(paths.state.claude_data),
+                    str(paths.workspace), str(paths.state.zsh_data), str(paths.state.claude_data),
                 })
 
     def test_container_without_claude_state_is_recreated_with_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             paths = build_workspace_paths(Path(tmp), script_path=ROOT / "scripts/overlord")
             ensure_state_dir(paths.state)
-            session = paths.state.prime_agent_data / "session.json"
+            session = paths.state.zsh_data / "history"
             session.write_text("saved session")
             credentials = paths.state.claude_data / ".credentials.json"
             credentials.write_text("saved login")
@@ -235,7 +234,7 @@ class ContainerLifecycleTests(unittest.TestCase):
             with self.subTest(command=command.__name__), tempfile.TemporaryDirectory() as tmp:
                 paths = build_workspace_paths(Path(tmp), script_path=ROOT / "scripts/overlord")
                 ensure_state_dir(paths.state)
-                session = paths.state.prime_agent_data / "session.json"
+                session = paths.state.zsh_data / "history"
                 session.write_text("keep")
                 engine = FakeLifecycleEngine(paths)
                 engine.extra_mounts.append({"Type": "bind", "Source": str(Path(tmp).parent / "home"), "Destination": "/home/overlord", "RW": False})
@@ -247,7 +246,7 @@ class ContainerLifecycleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as first, socket.socket(socket.AF_UNIX) as second:
             paths = build_workspace_paths(Path(tmp), script_path=ROOT / "scripts/overlord")
             ensure_state_dir(paths.state)
-            session = paths.state.prime_agent_data / "session.json"
+            session = paths.state.zsh_data / "history"
             session.write_text("saved session")
             first_path, second_path = Path(tmp) / "first.sock", Path(tmp) / "second.sock"
             first.bind(str(first_path))
@@ -358,7 +357,7 @@ class ContainerLifecycleTests(unittest.TestCase):
             self.assertEqual(engine.calls, [])
 
     def test_state_directory_symlinks_are_rejected_before_any_write(self):
-        for name in ("root", "zsh_data", "prime_agent_data", "claude_data", "codegraph"):
+        for name in ("root", "zsh_data", "claude_data", "codegraph"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
                 paths = build_workspace_paths(Path(tmp), script_path=ROOT / "scripts/overlord")
                 outside = Path(tmp) / "outside"
@@ -379,8 +378,7 @@ class ContainerLifecycleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             paths = build_workspace_paths(Path(tmp), script_path=ROOT / "scripts/overlord")
             ensure_state_dir(paths.state)
-            directories = (paths.workspace, paths.state.root, paths.state.zsh_data, paths.state.prime_agent_data,
-                           paths.state.claude_data)
+            directories = (paths.workspace, paths.state.root, paths.state.zsh_data, paths.state.claude_data)
             for directory in directories:
                 directory.chmod(0o700)
             before = [(directory.stat().st_mode, directory.stat().st_uid, directory.stat().st_gid) for directory in directories]
@@ -532,7 +530,7 @@ class ContainerLifecycleTests(unittest.TestCase):
                             self.assertNotEqual(engine.container_id, old_id)
                             self.assertTrue(engine.initialized)
                             self.assertEqual({mount["Destination"] for mount in engine.created_mounts},
-                                             {"/workspace", "/home/overlord/.zsh_data", "/home/overlord/.prime/agent", "/home/overlord/.claude"})
+                                             {"/workspace", "/home/overlord/.zsh_data", "/home/overlord/.claude"})
                         else:
                             command(engine, paths, env={})
                             self.assertFalse(engine.present)
@@ -570,7 +568,7 @@ class ContainerLifecycleTests(unittest.TestCase):
                 paths.state.root.mkdir()
                 outside = Path(tmp) / "outside"
                 outside.mkdir()
-                paths.state.prime_agent_data.symlink_to(outside, target_is_directory=True)
+                paths.state.zsh_data.symlink_to(outside, target_is_directory=True)
                 engine = FakeLifecycleEngine(paths)
                 with self.assertRaises(ManagedStateError):
                     command(engine, paths, env={})

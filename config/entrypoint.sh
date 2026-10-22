@@ -81,110 +81,6 @@ initialize_identity() {
 	usermod -d "$home" overlord
 }
 
-seed_agent_defaults() {
-	# Run writes as the final user, with descriptor-relative no-follow operations.
-	# Existing directories/files retain their owner, mode and contents.
-	gosu overlord python3 - "$@" <<'PY'
-import os
-import stat
-import sys
-
-source, destination, *managed_entries = sys.argv[1:]
-flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-
-def directory(path, create):
-    fd = os.open("/", flags)
-    try:
-        for part in os.path.abspath(path).split("/")[1:]:
-            if create:
-                try:
-                    os.mkdir(part, 0o700, dir_fd=fd)
-                except FileExistsError:
-                    pass
-            try:
-                child = os.open(part, flags, dir_fd=fd)
-            except FileNotFoundError:
-                if create:
-                    raise
-                os.close(fd)
-                return None
-            os.close(fd)
-            fd = child
-        return fd
-    except BaseException:
-        os.close(fd)
-        raise
-
-def seed(src, parent, name, check_only=False):
-    source_stat = os.lstat(src)
-    if stat.S_ISLNK(source_stat.st_mode):
-        raise RuntimeError(f"symlink in authored defaults: {src}")
-    try:
-        existing = os.stat(name, dir_fd=parent, follow_symlinks=False) if parent is not None else None
-    except FileNotFoundError:
-        existing = None
-    if existing and stat.S_ISLNK(existing.st_mode):
-        raise RuntimeError(f"unsafe symlink state destination: {name}")
-    if stat.S_ISDIR(source_stat.st_mode):
-        if existing is None and not check_only:
-            os.mkdir(name, 0o700, dir_fd=parent)
-        child = os.open(name, flags, dir_fd=parent) if existing or not check_only else None
-        try:
-            for entry in sorted(os.listdir(src)):
-                seed(os.path.join(src, entry), child, entry, check_only)
-        finally:
-            if child is not None:
-                os.close(child)
-    elif stat.S_ISREG(source_stat.st_mode):
-        if existing:
-            if not stat.S_ISREG(existing.st_mode):
-                raise RuntimeError(f"state destination is not a regular file: {name}")
-            return
-        if check_only:
-            return
-        src_fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
-        try:
-            dst_fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600 | (source_stat.st_mode & 0o111), dir_fd=parent)
-            try:
-                with os.fdopen(src_fd, "rb", closefd=False) as reader, os.fdopen(dst_fd, "wb", closefd=False) as writer:
-                    while chunk := reader.read(65536):
-                        writer.write(chunk)
-            except BaseException:
-                os.unlink(name, dir_fd=parent)
-                raise
-            finally:
-                os.close(dst_fd)
-        finally:
-            os.close(src_fd)
-    else:
-        raise RuntimeError(f"non-regular authored default: {src}")
-
-entries = [name for name in managed_entries
-           if os.path.lexists(os.path.join(source, name))]
-for check_only in (True, False):
-    parent = directory(destination, create=not check_only)
-    try:
-        for name in entries:
-            seed(os.path.join(source, name), parent, name, check_only)
-    finally:
-        if parent is not None:
-            os.close(parent)
-PY
-}
-
-# The mounted agent directory outlives the image, so authored defaults only seed
-# files it does not already have. Existing state would therefore keep the model
-# catalog of whichever image first created it, and no rebuild could correct it.
-# Re-apply the installer's managed model policy instead: the merge is idempotent
-# and preserves unrelated keys, including the selected model and reasoning level.
-reconcile_agent_models() {
-	local installer="$1" home="$2"
-	[[ -f "$installer" && ! -L "$installer" ]] || fail "missing image installer: $installer"
-	gosu overlord env HOME="$home" TARGET_HOME="$home" SETUP_PROFILE=container \
-		PRIME_AGENT_CODING_AGENT_DIR="$home/.prime/agent" \
-		bash -c 'set -euo pipefail; source "$1"; configure_prime_agent_models' entrypoint "$installer" >&2
-}
-
 configure_socket() {
 	local socket="$1" gid group
 	[[ -S "$socket" ]] || return 0
@@ -226,8 +122,8 @@ configure_git_trust() {
 }
 
 entrypoint_main() {
-	local home="$1" defaults="$2" socket="$3" ready="$4" git_config="$5" installer="$6"
-	shift 6
+	local home="$1" socket="$2" ready="$3" git_config="$4"
+	shift 4
 	# Remove stale readiness even when a later validation/remap fails.
 	rm -f "$ready"
 	[[ $(id -u) == 0 ]] || fail 'entrypoint must start as container root'
@@ -235,8 +131,6 @@ entrypoint_main() {
 	export HOME="$home" USER=overlord LOGNAME=overlord
 	export XDG_CONFIG_HOME="$home/.config" XDG_CACHE_HOME="$home/.cache"
 	export XDG_DATA_HOME="$home/.local/share" XDG_STATE_HOME="$home/.local/state"
-	seed_agent_defaults "$defaults" "$home/.prime/agent" settings.json models.json skills
-	reconcile_agent_models "$installer" "$home"
 	configure_socket "$socket"
 	configure_git_trust "$home" "$git_config"
 	[[ $# -gt 0 ]] || fail 'missing container command'
@@ -245,7 +139,6 @@ entrypoint_main() {
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-	entrypoint_main /home/overlord /usr/local/share/overlord/prime-agent-defaults \
-		/var/run/docker.sock /run/overlord-entrypoint-ready /run/overlord.gitconfig \
-		/usr/local/share/overlord/setup.sh "$@"
+	entrypoint_main /home/overlord /var/run/docker.sock /run/overlord-entrypoint-ready \
+		/run/overlord.gitconfig "$@"
 fi

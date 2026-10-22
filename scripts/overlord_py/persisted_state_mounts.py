@@ -14,10 +14,8 @@ from .engine import CommandResult
 
 WORKSPACE_DESTINATION: Final = "/workspace"
 ZSH_DATA_DESTINATION: Final = "/home/overlord/.zsh_data"
-PRIME_AGENT_DATA_DESTINATION: Final = "/home/overlord/.prime/agent"
 CLAUDE_DATA_DESTINATION: Final = "/home/overlord/.claude"
-PERSISTED_DESTINATIONS: Final = (WORKSPACE_DESTINATION, ZSH_DATA_DESTINATION,
-                                 PRIME_AGENT_DATA_DESTINATION, CLAUDE_DATA_DESTINATION)
+PERSISTED_DESTINATIONS: Final = (WORKSPACE_DESTINATION, ZSH_DATA_DESTINATION, CLAUDE_DATA_DESTINATION)
 
 @dataclass(slots=True)
 class MountSafetyFailure(Exception):
@@ -42,7 +40,6 @@ class VerifiedMount:
 class PersistedStateMounts:
     workspace: VerifiedMount
     zsh_data: VerifiedMount
-    prime_agent_data: VerifiedMount
     # Containers created before Claude Code state was persisted lack this mount.
     # They stay verifiable and removable; attaching recreates them with it.
     claude_data: VerifiedMount | None
@@ -68,10 +65,8 @@ def verify_persisted_state_mounts(
     _reject_shadowing_mounts(mounts)
     workspace = _required_mount(mounts, WORKSPACE_DESTINATION)
     zsh_data = _required_mount(mounts, ZSH_DATA_DESTINATION)
-    prime_agent_data = _required_mount(mounts, PRIME_AGENT_DATA_DESTINATION)
     _require_mount(workspace, _normalize_absolute_posix(str(expected_sources.workspace), "expected Source"))
     _require_mount(zsh_data, _normalize_absolute_posix(str(expected_sources.zsh_data), "expected Source"))
-    _require_mount(prime_agent_data, _normalize_absolute_posix(str(expected_sources.prime_agent_data), "expected Source"))
     claude_data = _optional_mount(mounts, CLAUDE_DATA_DESTINATION)
     if claude_data is not None:
         _require_mount(claude_data, _normalize_absolute_posix(str(expected_sources.claude_data), "expected Source"))
@@ -81,7 +76,6 @@ def verify_persisted_state_mounts(
     return PersistedStateMounts(
         workspace=_verified(workspace),
         zsh_data=_verified(zsh_data),
-        prime_agent_data=_verified(prime_agent_data),
         claude_data=None if claude_data is None else _verified(claude_data),
         access_matches=access_matches,
     )

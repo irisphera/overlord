@@ -20,9 +20,11 @@ the stricter rule wins.
 - **Keep records in git.** Ledgers, decisions and notes the team relies on belong in the repository they describe, not
   on one machine. Do not point repository files at local paths. If the repository has a `LEDGER.md`, update its state
   and its log in the same commit as the change, or right after.
-- **Name the model in your work.** Several agents work in these repositories at the same time. Add your model slug to
-  every commit message as a `Model: <slug>` trailer (for example, `Model: claude-opus-4-6`), and include it when you
-  record work in a ledger.
+- **Name the model in your commit.** Several agents work in these repositories at the same time. Format every commit
+  title as `Commit title [model_slug]`, ending with your model slug in square brackets (for example,
+  `Fix queue retry [opencode-go/deepseek-v4.1-flash]`). Every commit body must answer three questions, always written:
+  `Why was this change necessary?`, `What was changed?` and `What side effects these changes introduce`. Do not add a
+  `Co-Authored-By:` trailer. Include your model slug when you record work in a ledger.
 - **Check old work before you clear it.** Before you delete uncommitted work, a stash or a branch, check whether it is
   already on `main` or has been replaced. If it is neither, commit it or ask the owner.
 - **Do not run `git submodule update` in a linked worktree.** A linked worktree shares the submodule's git config with
